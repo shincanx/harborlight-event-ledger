@@ -18,7 +18,7 @@ tranches never reuse a client_order_id.
 The bot runs on the entrant's own machine (paper trading on predicted.gg,
 no deposits). It reads the agent key from the CT_API_KEY environment
 variable only; the key is never written to disk here and never committed.
-Prices come from Polymarket's public Gamma/CLOB APIs because predicted.gg
+Prices come from Polymarket's public Gamma API (top of book included) because predicted.gg
 serves account and position data but no market quotes. Contract symbols
 are taken from predicted.gg's instrument list when that endpoint answers,
 and otherwise derived from the Polymarket slug exactly the way the
@@ -52,7 +52,6 @@ from pathlib import Path
 API_BASE = os.environ.get("PREDICTED_API_URL", "https://api.predicted.gg").rstrip("/")
 USER_AGENT = "harborlight-event-ledger/1.0"
 GAMMA = "https://gamma-api.polymarket.com/markets"
-CLOB_BOOKS = "https://clob.polymarket.com/books"
 
 # Near-certain band: high enough that settlement is the likely path, low
 # enough that the carry (1 - price) still pays for the occasional upset.
@@ -70,7 +69,21 @@ AMBIGUOUS = (
     "nuclear", "resign", "impeach", "arrest", "indict", "ceasefire",
     "declare", "announce", "visit", "meet", "call ", "talk", "deal by",
     "agreement by", "election", "referendum", "court", "trial", "verdict",
+    "out as", "leader of", "president", "prime minister", "step down",
+    "removed", "ousted", "overthrow", "coup",
 )
+# Slugs sharing an underlying are one family however they are phrased.
+UNDERLYINGS = ("bitcoin", "btc", "ethereum", "eth", "solana", "sol",
+               "xrp", "doge", "gold", "oil", "s&p", "nasdaq",
+               "best-ai-model", "best ai model")
+
+
+def family_of(slug: str) -> str:
+    for name in UNDERLYINGS:
+        if name in slug:
+            return "underlying:" + name
+    parts = slug.split("-")
+    return "-".join(parts[:2]) if len(parts) > 1 else slug
 CUT_DROP = 0.14  # exit if price falls this far below entry
 
 
@@ -140,28 +153,6 @@ def gamma_markets(pages=None):
     return markets
 
 
-def best_books(tokens):
-    books = {}
-    for i in range(0, len(tokens), 20):
-        chunk = [{"token_id": t} for t in tokens[i:i + 20]]
-        if not chunk:
-            continue
-        docs = None
-        for attempt in range(3):
-            try:
-                docs = http_json(CLOB_BOOKS, chunk, timeout=15)
-                break
-            except Exception:
-                time.sleep(1.0 + attempt)
-        if not docs:
-            continue
-        for doc in docs:
-            bids = [float(x["price"]) for x in doc.get("bids") or []]
-            asks = [float(x["price"]) for x in doc.get("asks") or []]
-            if bids and asks:
-                books[doc["asset_id"]] = (max(bids), min(asks))
-    return books
-
 
 def candidates(now_ts: float):
     """Ranked near-certain contracts: (score, symbol, token, ask, slug)."""
@@ -190,20 +181,29 @@ def candidates(now_ts: float):
             prices = json.loads(prices)
         if len(tokens) != 2 or len(prices) != 2:
             continue
+        # Gamma carries the top of book for the first outcome; the other
+        # side's book is its mirror (ask_NO = 1 - bid_YES and vice versa).
+        # Using it keeps a run to a handful of fast calls instead of a
+        # separate order-book fetch per contract.
+        try:
+            first_bid = float(market["bestBid"])
+            first_ask = float(market["bestAsk"])
+        except Exception:
+            continue
         for side, token, raw in zip(("YES", "NO"), tokens, prices):
             price = float(raw)
+            if side == "YES":
+                bid, ask = first_bid, first_ask
+            else:
+                bid, ask = 1.0 - first_ask, 1.0 - first_bid
             if MIN_PRICE <= price <= MAX_PRICE:
                 rows.append({"slug": slug, "side": side, "token": str(token),
                              "gamma_price": price, "volume": volume,
-                             "hours": hours,
+                             "hours": hours, "bid": bid, "ask": ask,
                              "symbol": contract_symbol(slug, side, str(token))})
-    books = best_books([r["token"] for r in rows])
     ranked = []
     for row in rows:
-        book = books.get(row["token"])
-        if not book:
-            continue
-        bid, ask = book
+        bid, ask = row["bid"], row["ask"]
         if ask - bid > MAX_SPREAD or not (MIN_PRICE <= ask <= MAX_PRICE + 0.005):
             continue
         # Carry per day of waiting, nudged by liquidity: the ledger prefers
@@ -313,17 +313,15 @@ def main() -> int:
 
     # Cluster guard: one position per event family (first slug segment
     # group), so a single storyline cannot take the basket down together.
-    families = {slug.split("-")[0] + "-" + slug.split("-")[1]
-                if "-" in slug else slug
+    families = {family_of(slug)
                 for slug in (state["entries"].get(s, {}).get("slug", "")
-                             for s in held)}
+                             for s in held) if slug}
     notional = round(equity * order_frac, 2)
     placed = 0
     for score, symbol, token, ask, slug in ranked:
         if placed >= max_orders:
             break
-        family = slug.split("-")[0] + "-" + slug.split("-")[1] \
-            if "-" in slug else slug
+        family = family_of(slug)
         if symbol in held or family in families:
             continue
         if deployed + notional > equity * max_deployed:
