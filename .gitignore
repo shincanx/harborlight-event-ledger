@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+muse-usage.jsonl
+prompt-scheduled.txt
+submission.json
+transcripts.tar.gz
+.env
+agent.json
+bot-state.json
