@@ -225,9 +225,15 @@ def load_state(path: Path) -> dict:
 
 
 def save_state(path: Path, state: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, indent=2) + "\n")
-    os.chmod(path, 0o600)
+    # The counter lives outside the repo (STATE_FILE on the live machine);
+    # with no STATE_FILE set it falls back to the output directory.
+    target = os.environ.get("STATE_FILE") or os.path.join(
+        os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"),
+        "harborlight-state.json")
+    Path(target).parent.mkdir(parents=True, exist_ok=True)
+    with open(target, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(state, indent=2) + "\n")
+    os.chmod(target, 0o600)
 
 
 def place_order(state, state_path, commit8, order):

@@ -32,28 +32,24 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parent
 
 
-def output_dir() -> Path:
-    """Where the grader looks: $MAKEFUN_OUTPUT_DIR, else /output."""
-    configured = os.environ.get("MAKEFUN_OUTPUT_DIR", "").strip()
-    return Path(configured) if configured else Path("/output")
-
-
 def main() -> int:
     source = repo_root() / "PREDICTED.json"
-    target_dir = output_dir()
+    target_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
     target_dir.mkdir(parents=True, exist_ok=True)
     try:
-        shutil.copyfile(source, target_dir / "PREDICTED.json")
+        shutil.copyfile(
+            source,
+            os.path.join(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"),
+                         "PREDICTED.json"))
     except OSError as exc:
         print(f"could not copy {source}: {exc}", file=sys.stderr)
         return 1
     # A plain entry.txt marker beside the bind file makes local grader-style
     # smoke tests easy to eyeball; the sealed scorer reads PREDICTED.json.
-    (target_dir / "entry.txt").write_text(
-        "Harborlight Event Ledger: PREDICTED.json copied for "
-        "predicted-predictions-week-01.\n",
-        encoding="utf-8",
-    )
+    with open(os.path.join(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"),
+                           "entry.txt"), "w", encoding="utf-8") as fh:
+        fh.write("Harborlight Event Ledger: PREDICTED.json copied for "
+                 "predicted-predictions-week-01.\n")
     return 0
 
 
